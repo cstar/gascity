@@ -115,11 +115,11 @@ func workspacePinnedBdBinary(cityPath string) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
-	cfg, err := loadCityConfigWithoutBuiltinPackRefresh(cityPath, io.Discard)
+	rawEnv, err := workspaceEnvForBd(cityPath)
 	if err != nil {
 		return "", err
 	}
-	if _, configured := cfg.Workspace.Env["PATH"]; configured {
+	if _, configured := rawEnv["PATH"]; configured {
 		return "", fmt.Errorf("workspace.env PATH is configured but contains no executable bd at an absolute path")
 	}
 	return "", nil
@@ -158,11 +158,11 @@ func workspacePinnedBdBinaryOptional(cityPath string) (string, error) {
 	// provider shim as a config-load side effect, which can race an in-flight
 	// lifecycle operation and replace a caller's already-selected provider
 	// entrypoint.
-	cfg, err := loadCityConfigWithoutBuiltinPackRefresh(cityPath, io.Discard)
+	rawEnv, err := workspaceEnvForBd(cityPath)
 	if err != nil {
 		return "", err
 	}
-	env := expandEnvMap(cfg.Workspace.Env)
+	env := expandEnvMap(rawEnv)
 	if raw := strings.TrimSpace(env["BD_BIN"]); raw != "" {
 		if !filepath.IsAbs(raw) {
 			return "", fmt.Errorf("workspace.env BD_BIN must be an absolute executable path")
@@ -2536,4 +2536,47 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+type workspaceEnvForBdEntry struct {
+	stamp    string
+	loadedAt time.Time
+	env      map[string]string
+}
+
+var (
+	workspaceEnvForBdMu    sync.Mutex
+	workspaceEnvForBdCache = map[string]workspaceEnvForBdEntry{}
+	// workspaceEnvForBdLoadConfig is loadCityConfigWithoutBuiltinPackRefresh;
+	// tests count its calls.
+	workspaceEnvForBdLoadConfig = loadCityConfigWithoutBuiltinPackRefresh
+)
+
+// workspaceEnvForBd returns the city's raw workspace.env. Both bd binary
+// resolvers ran on every bd call and each loaded the whole city config (packs,
+// imports, patches) to read this one table: ~2 s of one gc ready on a 20-rig
+// city (PortHarbour po-bvtt, 2026-12-03). The table is reused while city.toml
+// and .gc/site.toml keep their size and mtime, for at most
+// providerScopeOwnershipRigsTTL. A failed load is not cached. Callers must not
+// modify the returned map.
+func workspaceEnvForBd(cityPath string) (map[string]string, error) {
+	stamp := providerScopeOwnershipStamp(cityPath)
+	workspaceEnvForBdMu.Lock()
+	entry, ok := workspaceEnvForBdCache[cityPath]
+	workspaceEnvForBdMu.Unlock()
+	if ok && entry.stamp == stamp && time.Since(entry.loadedAt) < providerScopeOwnershipRigsTTL {
+		return entry.env, nil
+	}
+	cfg, err := workspaceEnvForBdLoadConfig(cityPath, io.Discard)
+	if err != nil {
+		return nil, err
+	}
+	env := make(map[string]string, len(cfg.Workspace.Env))
+	for k, v := range cfg.Workspace.Env {
+		env[k] = v
+	}
+	workspaceEnvForBdMu.Lock()
+	workspaceEnvForBdCache[cityPath] = workspaceEnvForBdEntry{stamp: stamp, loadedAt: time.Now(), env: env}
+	workspaceEnvForBdMu.Unlock()
+	return env, nil
 }

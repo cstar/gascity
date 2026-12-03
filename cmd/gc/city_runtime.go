@@ -4023,6 +4023,10 @@ type rigStoreOpenFailure struct {
 // rig is unmounted is worse than running degraded, and the controller has an
 // operator-visible log to say so. `gc ready` (readyRigLegStores) fails the whole
 // query: its entire output is a JSON array with nowhere to say it is short.
+// openStandaloneRigStore opens one rig store with the supplied city config;
+// tests replace it to check the config is passed through.
+var openStandaloneRigStore = openStoreAtForCityWithConfig
+
 func openStandaloneRigStores(cfg *config.City, cityPath string) (map[string]beads.Store, []rigStoreOpenFailure) {
 	if cfg == nil || len(cfg.Rigs) == 0 {
 		return nil, nil
@@ -4038,7 +4042,10 @@ func openStandaloneRigStores(cfg *config.City, cityPath string) (map[string]bead
 		if strings.TrimSpace(rig.Path) == "" {
 			continue
 		}
-		store, err := openStoreAtForCity(rig.Path, cityPath)
+		// The caller already holds this city's config: opening each rig with
+		// openStoreAtForCity reloaded it per rig (~0.1 s each; 1.3 s of one
+		// gc ready on a 20-rig city, PortHarbour po-bvtt 2026-12-03).
+		store, err := openStandaloneRigStore(rig.Path, cityPath, cfg)
 		if err != nil {
 			failures = append(failures, rigStoreOpenFailure{rig: rig.Name, err: err})
 			continue
