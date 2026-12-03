@@ -102,14 +102,14 @@ func workspacePinnedBdBinary(cityPath string) (string, error) {
 	if pinned != "" {
 		return pinned, nil
 	}
-	// This re-stats and re-parses the city.toml that
-	// workspacePinnedBdBinaryOptional already read, solely to re-answer whether
-	// workspace.env configured a PATH at all. The duplicate is deliberate: it
-	// keeps the optional resolver's contract to a single answer ("which bd is
-	// pinned") rather than returning an intermediate signal that exists only
-	// for this one strict caller. Both loads use the no-refresh loader, which
-	// omits the managed-provider-shim rewrite the full loader performs, so what
-	// repeats here is a parse and not a side effect.
+	// This re-reads the workspace.env that workspacePinnedBdBinaryOptional
+	// already resolved, solely to re-answer whether it configured a PATH at
+	// all. The duplicate is deliberate: it keeps the optional resolver's
+	// contract to a single answer ("which bd is pinned") rather than returning
+	// an intermediate signal that exists only for this one strict caller. Both
+	// read workspaceEnvForBd, which loads the city config with the no-refresh
+	// loader (no managed-provider-shim rewrite) and reuses it while city.toml
+	// and .gc/site.toml are unchanged.
 	if _, err := os.Stat(filepath.Join(cityPath, "city.toml")); errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	} else if err != nil {
