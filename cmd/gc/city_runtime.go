@@ -4013,6 +4013,10 @@ type rigStoreOpenFailure struct {
 	err error
 }
 
+// openStandaloneRigStore opens one rig store with the supplied city config;
+// tests replace it to check the config is passed through.
+var openStandaloneRigStore = openStoreAtForCityWithConfig
+
 // openStandaloneRigStores opens the work store of every BOUND rig in cfg,
 // returning them keyed by rig name plus the rigs that failed to open, in cfg
 // order.
@@ -4038,7 +4042,10 @@ func openStandaloneRigStores(cfg *config.City, cityPath string) (map[string]bead
 		if strings.TrimSpace(rig.Path) == "" {
 			continue
 		}
-		store, err := openStoreAtForCity(rig.Path, cityPath)
+		// The caller already holds this city's config: opening each rig with
+		// openStoreAtForCity reloaded it per rig (~0.1 s each; 1.3 s of one
+		// gc ready on a 20-rig city, PortHarbour po-bvtt 2026-12-03).
+		store, err := openStandaloneRigStore(rig.Path, cityPath, cfg)
 		if err != nil {
 			failures = append(failures, rigStoreOpenFailure{rig: rig.Name, err: err})
 			continue
