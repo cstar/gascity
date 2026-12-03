@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -73,15 +74,75 @@ func providerScopeOwnershipKey(cityPath, scopeRoot string) string {
 	if samePath(cityPath, scopeRoot) {
 		return "city"
 	}
-	if cfg, err := loadCityConfig(cityPath, io.Discard); err == nil && cfg != nil {
-		resolveRigPaths(cityPath, cfg.Rigs)
-		for _, rig := range cfg.Rigs {
-			if strings.TrimSpace(rig.Name) != "" && samePath(rig.Path, scopeRoot) {
-				return "rig:" + rig.Name
-			}
+	for _, rig := range providerScopeOwnershipRigs(cityPath) {
+		if samePath(rig.path, scopeRoot) {
+			return "rig:" + rig.name
 		}
 	}
 	return "path:" + scopeRoot
+}
+
+type providerScopeOwnershipRig struct{ name, path string }
+
+type providerScopeOwnershipRigsEntry struct {
+	stamp    string
+	loadedAt time.Time
+	rigs     []providerScopeOwnershipRig
+}
+
+var (
+	providerScopeOwnershipRigsMu    sync.Mutex
+	providerScopeOwnershipRigsCache = map[string]providerScopeOwnershipRigsEntry{}
+	// providerScopeOwnershipLoadConfig is loadCityConfig; tests count its calls.
+	providerScopeOwnershipLoadConfig = loadCityConfig
+)
+
+// providerScopeOwnershipRigsTTL bounds how long rig bindings are reused when
+// neither city.toml nor .gc/site.toml changed (a rig declared in an included
+// fragment is picked up within this delay).
+const providerScopeOwnershipRigsTTL = 30 * time.Second
+
+// providerScopeOwnershipRigs returns the city's rig names and absolute paths.
+// Every rig-scoped bd call reaches providerScopeOwnershipKey, and loading the
+// full city config each time (packs, imports, patches) cost ~0.13 s per call:
+// one gc ready on a 20-rig city spent 3.8 s of 11 s there (PortHarbour
+// po-bvtt, 2026-12-03). Bindings are reused while city.toml and .gc/site.toml
+// keep their size and mtime, for at most providerScopeOwnershipRigsTTL.
+func providerScopeOwnershipRigs(cityPath string) []providerScopeOwnershipRig {
+	stamp := providerScopeOwnershipStamp(cityPath)
+	providerScopeOwnershipRigsMu.Lock()
+	entry, ok := providerScopeOwnershipRigsCache[cityPath]
+	providerScopeOwnershipRigsMu.Unlock()
+	if ok && entry.stamp == stamp && time.Since(entry.loadedAt) < providerScopeOwnershipRigsTTL {
+		return entry.rigs
+	}
+	cfg, err := providerScopeOwnershipLoadConfig(cityPath, io.Discard)
+	if err != nil || cfg == nil {
+		return nil // not cached: the next call retries the load
+	}
+	resolveRigPaths(cityPath, cfg.Rigs)
+	var rigs []providerScopeOwnershipRig
+	for _, rig := range cfg.Rigs {
+		if strings.TrimSpace(rig.Name) != "" {
+			rigs = append(rigs, providerScopeOwnershipRig{name: rig.Name, path: rig.Path})
+		}
+	}
+	providerScopeOwnershipRigsMu.Lock()
+	providerScopeOwnershipRigsCache[cityPath] = providerScopeOwnershipRigsEntry{stamp: stamp, loadedAt: time.Now(), rigs: rigs}
+	providerScopeOwnershipRigsMu.Unlock()
+	return rigs
+}
+
+func providerScopeOwnershipStamp(cityPath string) string {
+	var b strings.Builder
+	for _, name := range []string{"city.toml", filepath.Join(".gc", "site.toml")} {
+		if info, err := os.Stat(filepath.Join(cityPath, name)); err == nil {
+			fmt.Fprintf(&b, "%s:%d:%d;", name, info.Size(), info.ModTime().UnixNano())
+		} else {
+			fmt.Fprintf(&b, "%s:-;", name)
+		}
+	}
+	return b.String()
 }
 
 func normalizeProviderScopeIntent(intent providerScopeIntent) (providerScopeIntent, error) {
